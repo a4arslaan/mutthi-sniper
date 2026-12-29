@@ -71,7 +71,7 @@ export class OverlayUI {
               <span class="title-top">MUTHMANTRI</span>
               <span class="title-bottom">SHOOTOUT</span>
             </h1>
-            <p class="instruction-pill">HOLD TO AIM. RELEASE TO FIRE.</p>
+            <p class="instruction-pill">DRAG TO AIM. RELEASE TO FIRE.</p>
           </div>
 
           <div class="menu-bottom-panel">
