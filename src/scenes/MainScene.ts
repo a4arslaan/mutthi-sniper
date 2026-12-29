@@ -6,13 +6,19 @@ import { rayBoundsEnd, rayCircleIntersect } from '../game/collision';
 import {
   GAME_HEIGHT,
   GAME_WIDTH,
+  GHEE_BEAM_HALF_WIDTH,
+  GHEE_POWERUP_DURATION,
+  GHEE_SPAWN_MAX,
+  GHEE_SPAWN_MIN,
   MAX_DELTA_SECONDS,
+  NORMAL_BEAM_HALF_WIDTH,
   PIVOT_X,
   PIVOT_Y,
   TIME_ATTACK_DURATION,
 } from '../game/constants';
 import { getDifficultyConfig } from '../game/difficulty';
 import { EffectsManager } from '../game/effects';
+import { GheeBottle } from '../game/ghee';
 import { Mosquito } from '../game/mosquito';
 import { ScoreManager } from '../game/scoring';
 import { loadPreferences, savePreferences } from '../game/storage';
@@ -29,6 +35,10 @@ export class MainScene extends Phaser.Scene {
   private effects!: EffectsManager;
 
   private mosquitoes: Mosquito[] = [];
+  private gheeBottle: GheeBottle | null = null;
+  private gheeSpawnTimer = 18;
+  private gheeActive = false;
+  private gheeRemaining = 0;
   private screen: ScreenState = 'menu';
   private mode: GameMode = 'endless';
   private timeRemaining = TIME_ATTACK_DURATION;
@@ -40,6 +50,7 @@ export class MainScene extends Phaser.Scene {
   private lastReportedSecond = TIME_ATTACK_DURATION;
 
   private onSnapshot: SnapshotListener | null = null;
+  private onGheeTick: ((remaining: number, duration: number, active: boolean) => void) | null = null;
   private cleanupFns: Array<() => void> = [];
 
   constructor() {
@@ -53,6 +64,12 @@ export class MainScene extends Phaser.Scene {
   public setSnapshotListener(listener: SnapshotListener): void {
     this.onSnapshot = listener;
     this.emitSnapshot();
+  }
+
+  public setGheeTickListener(
+    listener: (remaining: number, duration: number, active: boolean) => void
+  ): void {
+    this.onGheeTick = listener;
   }
 
   public create(): void {
@@ -133,6 +150,9 @@ export class MainScene extends Phaser.Scene {
     // Sync BUZZ loop strictly with active mosquito presence
     this.audio.setBuzzActive(this.mosquitoes.length > 0);
 
+    // NANNUMAL GHEE power-up duration countdown & random bottle spawner
+    this.updateGheeSystem(dt);
+
     // Character & VFX
     this.character.update(dt);
     this.effects.update(dt);
@@ -154,6 +174,7 @@ export class MainScene extends Phaser.Scene {
     }
 
     this.clearMosquitoes();
+    this.clearGheeState();
     this.effects.clearAll();
     this.aiming.reset();
     this.character.reset();
@@ -212,6 +233,7 @@ export class MainScene extends Phaser.Scene {
     this.effects.clearAll();
     this.character.reset();
     this.clearMosquitoes();
+    this.clearGheeState();
     this.audio.setPaused(false);
     this.audio.setBuzzActive(false);
     this.spawnMenuAmbientMosquitoes();
@@ -238,6 +260,9 @@ export class MainScene extends Phaser.Scene {
       bestEndless: this.prefs.bestEndless,
       bestTimeAttack: this.prefs.bestTimeAttack,
       soundEnabled: this.prefs.soundEnabled,
+      gheeActive: this.gheeActive,
+      gheeRemaining: this.gheeRemaining,
+      gheeDuration: GHEE_POWERUP_DURATION,
     };
   }
 
@@ -246,8 +271,62 @@ export class MainScene extends Phaser.Scene {
     this.activePointerId = null;
     this.spaceHeld = false;
     this.aiming.cancelAiming();
+    this.clearGheeBottleOnly();
     this.audio.setBuzzActive(false);
     this.emitSnapshot();
+  }
+
+  private updateGheeSystem(dt: number): void {
+    if (this.gheeActive) {
+      this.gheeRemaining = Math.max(0, this.gheeRemaining - dt);
+      if (this.onGheeTick) {
+        this.onGheeTick(this.gheeRemaining, GHEE_POWERUP_DURATION, true);
+      }
+      if (this.gheeRemaining <= 0) {
+        this.gheeActive = false;
+        this.gheeRemaining = 0;
+        this.aiming.setGheeActive(false);
+        this.scheduleNextGheeSpawn();
+        this.emitSnapshot();
+      }
+      return;
+    }
+
+    if (this.gheeBottle) {
+      const res = this.gheeBottle.update(dt);
+      if (res.expired) {
+        this.clearGheeBottleOnly();
+        this.scheduleNextGheeSpawn();
+      }
+      return;
+    }
+
+    this.gheeSpawnTimer -= dt;
+    if (this.gheeSpawnTimer <= 0) {
+      this.gheeBottle = new GheeBottle(this);
+    }
+  }
+
+  private scheduleNextGheeSpawn(): void {
+    this.gheeSpawnTimer = Phaser.Math.FloatBetween(GHEE_SPAWN_MIN, GHEE_SPAWN_MAX);
+  }
+
+  private clearGheeBottleOnly(): void {
+    if (this.gheeBottle) {
+      this.gheeBottle.destroy();
+      this.gheeBottle = null;
+    }
+  }
+
+  private clearGheeState(): void {
+    this.clearGheeBottleOnly();
+    this.gheeActive = false;
+    this.gheeRemaining = 0;
+    this.aiming?.setGheeActive(false);
+    this.scheduleNextGheeSpawn();
+    if (this.onGheeTick) {
+      this.onGheeTick(0, GHEE_POWERUP_DURATION, false);
+    }
   }
 
   private fireShot(angle: number): void {
@@ -255,10 +334,101 @@ export class MainScene extends Phaser.Scene {
     this.scoring.recordShot();
     this.character.triggerFire();
 
+    const wasGheeActive = this.gheeActive;
+    const beamHalfWidth = wasGheeActive ? GHEE_BEAM_HALF_WIDTH : NORMAL_BEAM_HALF_WIDTH;
     const dx = Math.cos(angle);
     const dy = Math.sin(angle);
+    const edge = rayBoundsEnd(PIVOT_X, PIVOT_Y, dx, dy, GAME_WIDTH, GAME_HEIGHT, 24);
 
-    // Exact ray-based collision against every live mosquito hitbox
+    // 1. Check NANNUMAL GHEE bottle hit (must NOT increase Total Kills!)
+    let hitBottle = false;
+    let bottleX = 0;
+    let bottleY = 0;
+    if (this.gheeBottle && this.gheeBottle.alive) {
+      const bHit = rayCircleIntersect(
+        PIVOT_X,
+        PIVOT_Y,
+        dx,
+        dy,
+        this.gheeBottle.x,
+        this.gheeBottle.y,
+        this.gheeBottle.hitboxRadius + beamHalfWidth
+      );
+      if (bHit.hit) {
+        hitBottle = true;
+        bottleX = this.gheeBottle.x;
+        bottleY = this.gheeBottle.y;
+        this.clearGheeBottleOnly();
+        this.gheeActive = true;
+        this.gheeRemaining = GHEE_POWERUP_DURATION;
+        this.aiming.setGheeActive(true);
+        this.effects.spawnGheeActivation(bottleX, bottleY);
+        this.character.triggerHitCelebration();
+      }
+    }
+
+    // 2. Check mosquito hits (4x wider multi-kill beam in Ghee mode!)
+    if (wasGheeActive) {
+      const hitIndices: number[] = [];
+      for (let i = 0; i < this.mosquitoes.length; i++) {
+        const m = this.mosquitoes[i];
+        if (!m.alive) continue;
+        const result = rayCircleIntersect(
+          PIVOT_X,
+          PIVOT_Y,
+          dx,
+          dy,
+          m.x,
+          m.y,
+          m.hitboxRadius + GHEE_BEAM_HALF_WIDTH
+        );
+        if (result.hit) {
+          hitIndices.push(i);
+        }
+      }
+
+      // Always render the full 4x golden-orange beam piercing across the screen
+      this.effects.spawnBeam(edge.x, edge.y, hitIndices.length > 0 || hitBottle, true);
+
+      if (hitIndices.length > 0) {
+        // Remove from highest index downward so array indices remain valid
+        for (let k = hitIndices.length - 1; k >= 0; k--) {
+          const idx = hitIndices[k];
+          const target = this.mosquitoes[idx];
+          target.alive = false;
+          const ex = target.x;
+          const ey = target.y;
+          target.destroy();
+          this.mosquitoes.splice(idx, 1);
+
+          this.scoring.recordHit();
+          this.effects.spawnHitExplosion(ex, ey);
+        }
+        // Play Ghee sound ONCE per shot even when multiple mosquitoes are eliminated!
+        this.audio.playGhee();
+        this.character.triggerHitCelebration();
+
+        this.audio.setBuzzActive(this.mosquitoes.length > 0);
+        if (this.mosquitoes.length === 0) {
+          const diff = getDifficultyConfig(this.scoring.getTotalKills());
+          this.spawnTimer = Phaser.Math.FloatBetween(
+            diff.spawnDelayMin * 0.85,
+            diff.spawnDelayMax * 0.85
+          );
+        }
+      } else if (hitBottle) {
+        this.audio.playZap();
+      } else {
+        this.effects.spawnMissPuff(PIVOT_X, PIVOT_Y);
+        this.audio.playMiss();
+        this.character.triggerMissReaction();
+      }
+
+      this.emitSnapshot();
+      return;
+    }
+
+    // Normal mode: single closest mosquito intersection along exact ray
     let closestIndex = -1;
     let closestDist = Infinity;
     let hitX = 0;
@@ -274,7 +444,7 @@ export class MainScene extends Phaser.Scene {
         dy,
         m.x,
         m.y,
-        m.hitboxRadius
+        m.hitboxRadius + NORMAL_BEAM_HALF_WIDTH
       );
       if (result.hit && result.distance < closestDist) {
         closestDist = result.distance;
@@ -293,7 +463,7 @@ export class MainScene extends Phaser.Scene {
       this.mosquitoes.splice(closestIndex, 1);
 
       this.scoring.recordHit();
-      this.effects.spawnBeam(hitX, hitY, true);
+      this.effects.spawnBeam(hitBottle ? edge.x : hitX, hitBottle ? edge.y : hitY, true, false);
       this.effects.spawnHitExplosion(explodeX, explodeY);
       this.audio.playZap();
       this.character.triggerHitCelebration();
@@ -302,11 +472,17 @@ export class MainScene extends Phaser.Scene {
       this.audio.setBuzzActive(this.mosquitoes.length > 0);
       if (this.mosquitoes.length === 0) {
         const diff = getDifficultyConfig(this.scoring.getTotalKills());
-        this.spawnTimer = Phaser.Math.FloatBetween(diff.spawnDelayMin * 0.85, diff.spawnDelayMax * 0.85);
+        this.spawnTimer = Phaser.Math.FloatBetween(
+          diff.spawnDelayMin * 0.85,
+          diff.spawnDelayMax * 0.85
+        );
       }
+    } else if (hitBottle) {
+      // Hitting bottle plays Fire (on release) + Zap (on hit), does NOT increase Total Kills!
+      this.effects.spawnBeam(bottleX, bottleY, true, true);
+      this.audio.playZap();
     } else {
-      const edge = rayBoundsEnd(PIVOT_X, PIVOT_Y, dx, dy, GAME_WIDTH, GAME_HEIGHT, 24);
-      this.effects.spawnBeam(edge.x, edge.y, false);
+      this.effects.spawnBeam(edge.x, edge.y, false, false);
       this.effects.spawnMissPuff(PIVOT_X, PIVOT_Y);
       this.audio.playMiss();
       this.character.triggerMissReaction();
@@ -514,6 +690,7 @@ export class MainScene extends Phaser.Scene {
     for (const fn of this.cleanupFns) fn();
     this.cleanupFns = [];
     this.clearMosquitoes();
+    this.clearGheeBottleOnly();
     this.audio.stopAll();
     this.effects?.destroy();
     this.aiming?.destroy();
