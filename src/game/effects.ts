@@ -1,5 +1,15 @@
 import Phaser from 'phaser';
-import { BEAM_DURATION, COLORS, PIVOT_X, PIVOT_Y } from './constants';
+import {
+  BEAM_DURATION,
+  COLORS,
+  GAME_WIDTH,
+  GHEE_BEAM_MULTIPLIER,
+  NORMAL_BEAM_CORE_WIDTH,
+  NORMAL_BEAM_MID_WIDTH,
+  NORMAL_BEAM_OUTER_WIDTH,
+  PIVOT_X,
+  PIVOT_Y,
+} from './constants';
 
 interface ActiveBeam {
   graphics: Phaser.GameObjects.Graphics;
@@ -7,6 +17,7 @@ interface ActiveBeam {
   endY: number;
   age: number;
   duration: number;
+  isGhee: boolean;
 }
 
 interface ActiveShockwave {
@@ -67,7 +78,7 @@ export class EffectsManager {
     this.scene = scene;
   }
 
-  public spawnBeam(endX: number, endY: number, isHit: boolean): void {
+  public spawnBeam(endX: number, endY: number, isHit: boolean, isGhee = false): void {
     const graphics = this.scene.add.graphics();
     graphics.setDepth(35);
     const beam: ActiveBeam = {
@@ -75,10 +86,78 @@ export class EffectsManager {
       endX,
       endY,
       age: 0,
-      duration: isHit ? BEAM_DURATION + 0.03 : BEAM_DURATION,
+      duration: isGhee ? BEAM_DURATION + 0.08 : isHit ? BEAM_DURATION + 0.03 : BEAM_DURATION,
+      isGhee,
     };
     this.renderBeam(beam);
     this.beams.push(beam);
+  }
+
+  public spawnGheeActivation(x: number, y: number): void {
+    // 1. Double golden shockwave rings
+    for (const cfg of [
+      { maxRadius: 155, duration: 0.56 },
+      { maxRadius: 96, duration: 0.38 },
+    ]) {
+      const ring = this.scene.add.graphics();
+      ring.setDepth(37);
+      this.shockwaves.push({
+        graphics: ring,
+        x,
+        y,
+        age: 0,
+        duration: cfg.duration,
+        maxRadius: cfg.maxRadius,
+      });
+    }
+
+    // 2. Rich golden particle burst
+    const goldPalette = [0xffd700, 0xffbe0b, 0xff9f1c, 0xfff3b0, 0xffffff, 0xff7b00];
+    const count = 34;
+    for (let i = 0; i < count; i++) {
+      const g = this.scene.add.graphics();
+      g.setDepth(39);
+      const angle = (Math.PI * 2 * i) / count + Phaser.Math.FloatBetween(-0.18, 0.18);
+      const speed = Phaser.Math.FloatBetween(120, 380);
+      this.particles.push({
+        graphics: g,
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 60,
+        size: Phaser.Math.FloatBetween(6, 12),
+        color: goldPalette[i % goldPalette.length],
+        age: 0,
+        duration: Phaser.Math.FloatBetween(0.55, 0.92),
+        rot: Math.random() * Math.PI * 2,
+        vrot: Phaser.Math.FloatBetween(-12, 12),
+        isStar: i % 2 === 0,
+      });
+    }
+
+    // 3. Bold floating activation banner
+    const banner = this.scene.add.text(GAME_WIDTH * 0.5, Math.max(150, Math.min(340, y - 30)), 'NANNUMAL GHEE\nACTIVATED!', {
+      fontFamily: 'Fredoka, Outfit, sans-serif',
+      fontSize: '34px',
+      fontStyle: 'bold',
+      color: '#ffd700',
+      stroke: '#2a211b',
+      strokeThickness: 8,
+      align: 'center',
+      lineSpacing: 2,
+    });
+    banner.setOrigin(0.5, 0.5);
+    banner.setDepth(45);
+    this.popups.push({
+      text: banner,
+      x: GAME_WIDTH * 0.5,
+      y: Math.max(150, Math.min(340, y - 30)),
+      age: 0,
+      duration: 1.55,
+    });
+
+    this.shakeTime = 0.22;
+    this.shakeIntensity = 8;
   }
 
   public spawnHitExplosion(x: number, y: number): void {
@@ -282,44 +361,49 @@ export class EffectsManager {
   private renderBeam(b: ActiveBeam): void {
     const t = b.age / b.duration;
     const alpha = Math.max(0, 1 - Math.pow(t, 1.5));
-    const widthScale = Math.max(0.25, 1 - t * 0.55);
+    const widthScale = Math.max(0.25, 1 - t * 0.5);
+    const mult = b.isGhee ? GHEE_BEAM_MULTIPLIER : 1;
     const g = b.graphics;
     g.clear();
 
-    // Outer warm orange glow
-    g.lineStyle(26 * widthScale, COLORS.beamOuter, alpha * 0.42);
+    const outerColor = b.isGhee ? 0xff8c00 : COLORS.beamOuter;
+    const midColor = b.isGhee ? 0xffd700 : COLORS.beamMid;
+
+    // Outer warm orange glow (4x thicker in Ghee mode!)
+    g.lineStyle(NORMAL_BEAM_OUTER_WIDTH * mult * widthScale, outerColor, alpha * (b.isGhee ? 0.48 : 0.42));
     g.beginPath();
     g.moveTo(PIVOT_X, PIVOT_Y);
     g.lineTo(b.endX, b.endY);
     g.strokePath();
 
-    // Golden mid beam
-    g.lineStyle(14 * widthScale, COLORS.beamMid, alpha * 0.85);
+    // Golden mid beam (4x thicker in Ghee mode!)
+    g.lineStyle(NORMAL_BEAM_MID_WIDTH * mult * widthScale, midColor, alpha * (b.isGhee ? 0.9 : 0.85));
     g.beginPath();
     g.moveTo(PIVOT_X, PIVOT_Y);
     g.lineTo(b.endX, b.endY);
     g.strokePath();
 
-    // Incandescent core
-    g.lineStyle(6 * widthScale, COLORS.beamCore, alpha);
+    // Incandescent core (4x thicker in Ghee mode!)
+    g.lineStyle(NORMAL_BEAM_CORE_WIDTH * mult * widthScale, COLORS.beamCore, alpha);
     g.beginPath();
     g.moveTo(PIVOT_X, PIVOT_Y);
     g.lineTo(b.endX, b.endY);
     g.strokePath();
 
     // Glowing muzzle burst at pelvic pivot
-    g.fillStyle(COLORS.beamOuter, alpha * 0.55);
-    g.fillCircle(PIVOT_X, PIVOT_Y, 24 * widthScale);
-    g.fillStyle(COLORS.beamMid, alpha * 0.85);
-    g.fillCircle(PIVOT_X, PIVOT_Y, 14 * widthScale);
+    const muzzleScale = b.isGhee ? 2.1 : 1;
+    g.fillStyle(outerColor, alpha * 0.55);
+    g.fillCircle(PIVOT_X, PIVOT_Y, 24 * muzzleScale * widthScale);
+    g.fillStyle(midColor, alpha * 0.88);
+    g.fillCircle(PIVOT_X, PIVOT_Y, 14 * muzzleScale * widthScale);
     g.fillStyle(COLORS.beamCore, alpha);
-    g.fillCircle(PIVOT_X, PIVOT_Y, 8 * widthScale);
+    g.fillCircle(PIVOT_X, PIVOT_Y, 8 * muzzleScale * widthScale);
 
     // Impact glow flash at end point
-    g.fillStyle(COLORS.beamMid, alpha * 0.8);
-    g.fillCircle(b.endX, b.endY, 16 * widthScale);
+    g.fillStyle(midColor, alpha * 0.8);
+    g.fillCircle(b.endX, b.endY, 16 * muzzleScale * widthScale);
     g.fillStyle(COLORS.beamCore, alpha);
-    g.fillCircle(b.endX, b.endY, 8 * widthScale);
+    g.fillCircle(b.endX, b.endY, 8 * muzzleScale * widthScale);
   }
 
   private drawStar(
