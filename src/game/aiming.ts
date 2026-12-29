@@ -13,14 +13,21 @@ import {
 import { rayBoundsEnd } from './collision';
 
 /**
- * Handles hold-to-aim, smooth left-right sweep, cooldown, interrupted input
- * safety (cancel without firing), and rendering the animated dashed aiming line.
+ * Handles drag-to-aim & release-to-fire controls:
+ * - Touch/Mouse: hold anywhere, drag to point the dashed line directly toward
+ *   your target, release to fire along that exact angle.
+ * - Keyboard: hold Space to show the line, steer with Left/Right (or A/D),
+ *   release Space to fire.
+ *
+ * Includes brief post-shot cooldown and safe cancel-without-firing handling.
  */
 export class AimingController {
   private graphics: Phaser.GameObjects.Graphics;
   private aiming = false;
   private angle = AIM_CENTER_ANGLE;
-  private direction: 1 | -1 = 1;
+  private pointerX = PIVOT_X;
+  private pointerY = PIVOT_Y - 220;
+  private hasPointerTarget = false;
   private cooldownRemaining = 0;
   private dashPhase = 0;
 
@@ -42,19 +49,64 @@ export class AimingController {
     return this.angle;
   }
 
-  public startAiming(): boolean {
+  /**
+   * Starts aiming with pointer/touch directly aimed toward (gameX, gameY).
+   */
+  public startAimingAt(gameX: number, gameY: number): boolean {
     if (this.aiming || this.cooldownRemaining > 0) return false;
     this.aiming = true;
-    // Slight fresh sweep offset so each hold feels dynamic and fair
-    this.angle = Phaser.Math.Clamp(
-      AIM_CENTER_ANGLE + (Math.random() - 0.5) * 0.16,
-      AIM_MIN_ANGLE,
-      AIM_MAX_ANGLE
-    );
-    this.direction = Math.random() < 0.5 ? 1 : -1;
+    this.hasPointerTarget = true;
+    this.angle = AIM_CENTER_ANGLE;
+    this.setTargetPoint(gameX, gameY);
     this.graphics.setVisible(true);
     this.render();
     return true;
+  }
+
+  /**
+   * Starts aiming for keyboard input (Space key), beginning centered straight up.
+   */
+  public startKeyboardAiming(): boolean {
+    if (this.aiming || this.cooldownRemaining > 0) return false;
+    this.aiming = true;
+    this.hasPointerTarget = false;
+    this.angle = AIM_CENTER_ANGLE;
+    this.graphics.setVisible(true);
+    this.render();
+    return true;
+  }
+
+  /**
+   * Smoothly updates the aiming angle while dragging.
+   */
+  public updateAimTarget(gameX: number, gameY: number): void {
+    if (!this.aiming) return;
+    this.hasPointerTarget = true;
+    this.setTargetPoint(gameX, gameY);
+    this.render();
+  }
+
+  private setTargetPoint(gameX: number, gameY: number): void {
+    this.pointerX = gameX;
+    this.pointerY = gameY;
+
+    const dx = gameX - PIVOT_X;
+    const dy = gameY - PIVOT_Y;
+    const dist = Math.hypot(dx, dy);
+
+    // Deadzone right at pivot keeps line steady instead of snapping wildly
+    if (dist < 18) {
+      return;
+    }
+
+    // If dragging slightly below the pivot line, clamp cleanly to nearest edge
+    if (dy > 0) {
+      this.angle = dx < 0 ? AIM_MIN_ANGLE : AIM_MAX_ANGLE;
+      return;
+    }
+
+    const rawAngle = Math.atan2(dy, dx);
+    this.angle = Phaser.Math.Clamp(rawAngle, AIM_MIN_ANGLE, AIM_MAX_ANGLE);
   }
 
   /**
@@ -65,6 +117,7 @@ export class AimingController {
     if (!this.aiming) return null;
     const firedAngle = this.angle;
     this.aiming = false;
+    this.hasPointerTarget = false;
     this.cooldownRemaining = FIRE_COOLDOWN;
     this.graphics.clear();
     this.graphics.setVisible(false);
@@ -76,37 +129,40 @@ export class AimingController {
    */
   public cancelAiming(): void {
     this.aiming = false;
+    this.hasPointerTarget = false;
     this.graphics.clear();
     this.graphics.setVisible(false);
   }
 
   public reset(): void {
     this.aiming = false;
+    this.hasPointerTarget = false;
     this.cooldownRemaining = 0;
     this.angle = AIM_CENTER_ANGLE;
-    this.direction = 1;
     this.dashPhase = 0;
     this.graphics.clear();
     this.graphics.setVisible(false);
   }
 
-  public update(dt: number, sweepSpeedRad: number): void {
+  /**
+   * Advances cooldown and dash animation; steers smoothly when using keyboard keys.
+   */
+  public update(dt: number, keyboardSteerDir: number, keyboardSteerSpeedRad: number): void {
     if (this.cooldownRemaining > 0) {
       this.cooldownRemaining = Math.max(0, this.cooldownRemaining - dt);
     }
 
     if (!this.aiming) return;
 
-    this.angle += this.direction * sweepSpeedRad * dt;
-    if (this.angle >= AIM_MAX_ANGLE) {
-      this.angle = AIM_MAX_ANGLE;
-      this.direction = -1;
-    } else if (this.angle <= AIM_MIN_ANGLE) {
-      this.angle = AIM_MIN_ANGLE;
-      this.direction = 1;
+    if (keyboardSteerDir !== 0) {
+      this.angle = Phaser.Math.Clamp(
+        this.angle + keyboardSteerDir * keyboardSteerSpeedRad * dt,
+        AIM_MIN_ANGLE,
+        AIM_MAX_ANGLE
+      );
     }
 
-    this.dashPhase = (this.dashPhase + dt * 110) % 28;
+    this.dashPhase = (this.dashPhase + dt * 120) % 28;
     this.render();
   }
 
@@ -118,19 +174,19 @@ export class AimingController {
     const dy = Math.sin(this.angle);
     const end = rayBoundsEnd(PIVOT_X, PIVOT_Y, dx, dy, GAME_WIDTH, GAME_HEIGHT, 10);
 
-    // Subtle soft origin ring so the player immediately sees the anatomical pivot
-    g.fillStyle(COLORS.aimDotGlow, 0.24);
+    // Subtle soft origin ring so the player sees the pelvic pivot clearly
+    g.fillStyle(COLORS.aimDotGlow, 0.28);
     g.fillCircle(PIVOT_X, PIVOT_Y, 16);
-    g.lineStyle(2.5, COLORS.aimDot, 0.85);
+    g.lineStyle(2.5, COLORS.aimDot, 0.9);
     g.strokeCircle(PIVOT_X, PIVOT_Y, 8);
     g.fillStyle(COLORS.beamCore, 0.95);
     g.fillCircle(PIVOT_X, PIVOT_Y, 4);
 
     // Animated dashed aiming trajectory line
     const dashLen = 14;
-    const gapLen = 14;
+    const gapLen = 13;
     const step = dashLen + gapLen;
-    const maxDist = Math.min(end.distance, 980);
+    const maxDist = Math.min(end.distance, 1000);
 
     for (let d = 14 + (this.dashPhase % step); d < maxDist; d += step) {
       const dEnd = Math.min(d + dashLen, maxDist);
@@ -139,21 +195,37 @@ export class AimingController {
       const x2 = PIVOT_X + dx * dEnd;
       const y2 = PIVOT_Y + dy * dEnd;
 
-      const fade = Math.max(0.28, 1 - (d / maxDist) * 0.48);
+      const fade = Math.max(0.32, 1 - (d / maxDist) * 0.44);
 
       // Soft warm glow behind dash
-      g.lineStyle(7, COLORS.aimDotGlow, fade * 0.34);
+      g.lineStyle(7, COLORS.aimDotGlow, fade * 0.36);
       g.beginPath();
       g.moveTo(x1, y1);
       g.lineTo(x2, y2);
       g.strokePath();
 
       // Crisp dark-orange cartoon dash
-      g.lineStyle(3.5, COLORS.aimDot, fade * 0.95);
+      g.lineStyle(3.5, COLORS.aimDot, fade * 0.96);
       g.beginPath();
       g.moveTo(x1, y1);
       g.lineTo(x2, y2);
       g.strokePath();
+    }
+
+    // Subtle aiming reticle along the ray near the player's drag distance
+    if (this.hasPointerTarget) {
+      const dragDist = Phaser.Math.Clamp(
+        Math.hypot(this.pointerX - PIVOT_X, this.pointerY - PIVOT_Y),
+        48,
+        maxDist - 12
+      );
+      const rx = PIVOT_X + dx * dragDist;
+      const ry = PIVOT_Y + dy * dragDist;
+
+      g.lineStyle(2.5, COLORS.aimDot, 0.85);
+      g.strokeCircle(rx, ry, 11);
+      g.fillStyle(COLORS.beamCore, 0.9);
+      g.fillCircle(rx, ry, 3.2);
     }
   }
 
