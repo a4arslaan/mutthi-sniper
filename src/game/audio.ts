@@ -8,24 +8,36 @@ const SOUND_PATHS: Record<SoundKey, string> = {
 };
 
 /**
- * Reliable Web Audio manager using the exact uploaded MP3 assets.
- * Handles mobile/desktop autoplay unlocking, prevents duplicate BUZZ loops,
- * pauses/resumes cleanly, and respects the global sound toggle.
+ * Reliable hybrid AudioManager using the exact uploaded MP3 assets.
+ *
+ * Uses Web Audio API (when unlocked & decoded) for ultra-low-latency mixing,
+ * with automatic HTML5 <audio> fallback so sound plays reliably across iOS
+ * Safari, Android Chrome, and desktop browsers regardless of codec/autoplay
+ * quirks. Prevents duplicate BUZZ loops and respects pause/mute state.
  */
 export class AudioManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private rawBytes = new Map<SoundKey, ArrayBuffer>();
   private buffers = new Map<SoundKey, AudioBuffer>();
-  private loadingPromise: Promise<void> | null = null;
+  private htmlPools = new Map<SoundKey, HTMLAudioElement[]>();
+  private htmlBuzz: HTMLAudioElement | null = null;
+
+  private fetchPromise: Promise<void> | null = null;
+  private decodePromise: Promise<void> | null = null;
   private buzzSource: AudioBufferSourceNode | null = null;
-  private buzzGain: GainNode | null = null;
+  private activeBuzzEngine: 'none' | 'webaudio' | 'html' = 'none';
+
   private shouldBuzz = false;
   private paused = false;
   private enabled = true;
   private unlocked = false;
+  private htmlPrimed = false;
 
   constructor(initialEnabled: boolean) {
     this.enabled = initialEnabled;
+    this.initHtmlAudio();
+    void this.prefetchRawBytes();
   }
 
   public isEnabled(): boolean {
@@ -35,10 +47,11 @@ export class AudioManager {
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(enabled ? 1 : 0, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.value = enabled ? 1 : 0;
     }
     if (!enabled) {
       this.stopBuzzInternal();
+      this.stopHtmlOneShots();
     } else if (this.shouldBuzz && !this.paused) {
       this.startBuzzInternal();
     }
@@ -50,67 +63,71 @@ export class AudioManager {
   }
 
   /**
-   * Must be called inside a user gesture handler on mobile/desktop browsers.
+   * Call inside any user gesture handler (pointerdown / touchstart / click / keydown).
+   * Plays a tiny silent Web Audio pulse + unlocks HTML5 audio so both engines
+   * are immediately authorized on iOS Safari, Android Chrome, and desktop.
    */
   public unlock(): void {
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      this.ctx = new AudioCtx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.enabled ? 1 : 0;
-      this.masterGain.connect(this.ctx.destination);
+      if (AudioCtx) {
+        try {
+          this.ctx = new AudioCtx();
+          this.masterGain = this.ctx.createGain();
+          this.masterGain.gain.value = this.enabled ? 1 : 0;
+          this.masterGain.connect(this.ctx.destination);
+        } catch (err) {
+          console.warn('Web Audio init failed, using HTML5 audio fallback:', err);
+          this.ctx = null;
+          this.masterGain = null;
+        }
+      }
     }
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {
-        // Retry gracefully on next interaction
-      });
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') {
+        void this.ctx
+          .resume()
+          .then(() => {
+            this.unlocked = true;
+            if (this.shouldBuzz && !this.paused && this.enabled) {
+              this.startBuzzInternal();
+            }
+          })
+          .catch((err) => {
+            console.warn('AudioContext resume failed:', err);
+          });
+      }
+
+      // 1-sample silent buffer pulse unlocks Web Audio strictly on iOS Safari
+      if (!this.unlocked) {
+        try {
+          const silent = this.ctx.createBuffer(1, 1, 22050);
+          const src = this.ctx.createBufferSource();
+          src.buffer = silent;
+          src.connect(this.ctx.destination);
+          src.start(0);
+        } catch {
+          // Ignore silent unlock errors
+        }
+      }
+
+      void this.decodeAllBuffers();
     }
 
+    this.primeHtmlAudio();
     this.unlocked = true;
-    void this.ensureLoaded();
 
     if (this.shouldBuzz && !this.paused && this.enabled) {
       this.startBuzzInternal();
     }
   }
 
-  public ensureLoaded(): Promise<void> {
-    if (this.loadingPromise) return this.loadingPromise;
-    if (!this.ctx) return Promise.resolve();
-
-    const ctx = this.ctx;
-    this.loadingPromise = (async () => {
-      const keys = Object.keys(SOUND_PATHS) as SoundKey[];
-      await Promise.all(
-        keys.map(async (key) => {
-          if (this.buffers.has(key)) return;
-          try {
-            const res = await fetch(SOUND_PATHS[key]);
-            if (!res.ok) return;
-            const arrayBuffer = await res.arrayBuffer();
-            const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
-            this.buffers.set(key, decoded);
-          } catch {
-            // Leave missing buffer silent rather than substituting synthetic sound
-          }
-        })
-      );
-
-      if (this.shouldBuzz && !this.paused && this.enabled) {
-        this.startBuzzInternal();
-      }
-    })();
-
-    return this.loadingPromise;
-  }
-
   public setBuzzActive(active: boolean): void {
     this.shouldBuzz = active;
-    if (active && !this.paused && this.enabled && this.unlocked) {
+    if (active && !this.paused && this.enabled) {
       this.startBuzzInternal();
     } else {
       this.stopBuzzInternal();
@@ -121,12 +138,20 @@ export class AudioManager {
     this.paused = paused;
     if (paused) {
       this.stopBuzzInternal();
+      this.stopHtmlOneShots();
       if (this.ctx && this.ctx.state === 'running') {
         void this.ctx.suspend().catch(() => {});
       }
     } else {
       if (this.ctx && this.ctx.state === 'suspended' && this.unlocked) {
-        void this.ctx.resume().catch(() => {});
+        void this.ctx
+          .resume()
+          .then(() => {
+            if (this.shouldBuzz && !this.paused && this.enabled) {
+              this.startBuzzInternal();
+            }
+          })
+          .catch(() => {});
       }
       if (this.shouldBuzz && this.enabled && this.unlocked) {
         this.startBuzzInternal();
@@ -135,7 +160,7 @@ export class AudioManager {
   }
 
   public playFire(): void {
-    this.playOneShot('fire', 0.95);
+    this.playOneShot('fire', 1.0);
   }
 
   public playZap(): void {
@@ -143,12 +168,13 @@ export class AudioManager {
   }
 
   public playMiss(): void {
-    this.playOneShot('miss', 0.9);
+    this.playOneShot('miss', 0.95);
   }
 
   public stopAll(): void {
     this.shouldBuzz = false;
     this.stopBuzzInternal();
+    this.stopHtmlOneShots();
   }
 
   public destroy(): void {
@@ -158,94 +184,289 @@ export class AudioManager {
       this.ctx = null;
       this.masterGain = null;
     }
+    this.htmlBuzz = null;
+    this.htmlPools.clear();
+  }
+
+  private initHtmlAudio(): void {
+    if (typeof Audio === 'undefined') return;
+
+    const buzz = new Audio(SOUND_PATHS.buzz);
+    buzz.preload = 'auto';
+    buzz.loop = true;
+    buzz.volume = 0.52;
+    buzz.setAttribute('playsinline', '');
+    buzz.load();
+    this.htmlBuzz = buzz;
+
+    // Small element pools allow overlapping rapid fire/zap/miss effects cleanly
+    const oneShots: SoundKey[] = ['fire', 'zap', 'miss'];
+    for (const key of oneShots) {
+      const pool: HTMLAudioElement[] = [];
+      for (let i = 0; i < 3; i++) {
+        const el = new Audio(SOUND_PATHS[key]);
+        el.preload = 'auto';
+        el.setAttribute('playsinline', '');
+        el.load();
+        pool.push(el);
+      }
+      this.htmlPools.set(key, pool);
+    }
+  }
+
+  private primeHtmlAudio(): void {
+    if (this.htmlPrimed || !this.htmlBuzz) return;
+    this.htmlPrimed = true;
+    // Brief muted play/pause on gesture unlocks HTML5 audio playback on iOS/Android
+    try {
+      const b = this.htmlBuzz;
+      b.muted = true;
+      const p = b.play();
+      if (p && typeof p.then === 'function') {
+        void p
+          .then(() => {
+            if (!this.enabled || this.activeBuzzEngine !== 'html') {
+              b.pause();
+              b.currentTime = 0;
+            }
+            b.muted = false;
+          })
+          .catch(() => {
+            b.muted = false;
+            this.htmlPrimed = false;
+          });
+      } else {
+        b.muted = false;
+      }
+    } catch {
+      this.htmlPrimed = false;
+    }
+  }
+
+  private prefetchRawBytes(): Promise<void> {
+    if (this.fetchPromise) return this.fetchPromise;
+    const keys = Object.keys(SOUND_PATHS) as SoundKey[];
+    this.fetchPromise = Promise.all(
+      keys.map(async (key) => {
+        try {
+          const res = await fetch(SOUND_PATHS[key]);
+          if (!res.ok) {
+            console.warn(`Audio fetch failed (${res.status}): ${SOUND_PATHS[key]}`);
+            return;
+          }
+          const ab = await res.arrayBuffer();
+          this.rawBytes.set(key, ab);
+        } catch (err) {
+          console.warn(`Audio fetch error for ${key}:`, err);
+        }
+      })
+    ).then(() => {
+      if (this.ctx) {
+        void this.decodeAllBuffers();
+      }
+    });
+    return this.fetchPromise;
+  }
+
+  private decodeAllBuffers(): Promise<void> {
+    if (!this.ctx) return Promise.resolve();
+    if (this.decodePromise) return this.decodePromise;
+
+    const ctx = this.ctx;
+    this.decodePromise = (async () => {
+      await this.prefetchRawBytes();
+      const keys = Object.keys(SOUND_PATHS) as SoundKey[];
+      await Promise.all(
+        keys.map(async (key) => {
+          if (this.buffers.has(key)) return;
+          const raw = this.rawBytes.get(key);
+          if (!raw) return;
+          try {
+            const decoded = await ctx.decodeAudioData(raw.slice(0));
+            this.buffers.set(key, decoded);
+          } catch (err) {
+            console.warn(`Web Audio decode failed for ${key}, using HTML5 fallback:`, err);
+          }
+        })
+      );
+
+      // If buzz should already be active, upgrade or start it now!
+      if (this.shouldBuzz && !this.paused && this.enabled && this.activeBuzzEngine !== 'webaudio') {
+        this.startBuzzInternal();
+      }
+    })();
+
+    return this.decodePromise;
   }
 
   private playOneShot(key: SoundKey, volume: number): void {
     if (!this.enabled || this.paused) return;
-    if (!this.ctx || !this.masterGain) {
+    if (!this.unlocked) {
       this.unlock();
     }
-    if (!this.ctx || !this.masterGain) return;
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
+
+    // Prefer Web Audio only when context is actively running AND buffer is decoded
+    if (
+      this.ctx &&
+      this.masterGain &&
+      this.ctx.state === 'running' &&
+      this.buffers.has(key)
+    ) {
+      try {
+        const buffer = this.buffers.get(key)!;
+        const source = this.ctx.createBufferSource();
+        source.buffer = buffer;
+
+        const gain = this.ctx.createGain();
+        gain.gain.value = volume;
+
+        source.connect(gain);
+        gain.connect(this.masterGain);
+        source.start(0);
+        return;
+      } catch (err) {
+        console.warn(`Web Audio play failed for ${key}, falling back to HTML5:`, err);
+      }
     }
 
-    const buffer = this.buffers.get(key);
-    if (!buffer) {
-      void this.ensureLoaded();
-      return;
+    // Fallback: HTML5 <audio> pool (works reliably even if Web Audio is still resuming)
+    this.playHtmlOneShot(key, volume);
+  }
+
+  private playHtmlOneShot(key: SoundKey, volume: number): void {
+    const pool = this.htmlPools.get(key);
+    if (!pool || pool.length === 0) return;
+
+    // Pick an idle element, or recycle the first one
+    let el = pool.find((item) => item.paused || item.ended);
+    if (!el) {
+      el = pool[0];
     }
 
-    const source = this.ctx.createBufferSource();
-    source.buffer = buffer;
+    try {
+      el.pause();
+      el.currentTime = 0;
+      el.volume = Math.max(0, Math.min(1, volume));
+      el.muted = false;
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        void p.catch((err) => {
+          console.warn(`HTML5 audio play blocked for ${key}:`, err);
+        });
+      }
+    } catch (err) {
+      console.warn(`HTML5 audio error for ${key}:`, err);
+    }
+  }
 
-    const gain = this.ctx.createGain();
-    gain.gain.value = volume;
-
-    source.connect(gain);
-    gain.connect(this.masterGain);
-    source.start(0);
+  private stopHtmlOneShots(): void {
+    for (const pool of this.htmlPools.values()) {
+      for (const el of pool) {
+        try {
+          el.pause();
+          el.currentTime = 0;
+        } catch {
+          // Ignore
+        }
+      }
+    }
   }
 
   private startBuzzInternal(): void {
-    if (this.buzzSource) return; // Prevent overlapping duplicate buzz loops
-    if (!this.ctx || !this.masterGain || !this.enabled || this.paused) return;
-    const buffer = this.buffers.get('buzz');
-    if (!buffer) return;
+    if (!this.enabled || this.paused) return;
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
+    const webAudioReady =
+      Boolean(this.ctx) &&
+      Boolean(this.masterGain) &&
+      this.ctx!.state === 'running' &&
+      this.buffers.has('buzz');
+
+    if (webAudioReady) {
+      if (this.activeBuzzEngine === 'webaudio' && this.buzzSource) return;
+      // Stop HTML buzz cleanly before switching so loops NEVER overlap
+      this.stopHtmlBuzz();
+
+      try {
+        const buffer = this.buffers.get('buzz')!;
+        const source = this.ctx!.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+
+        const gain = this.ctx!.createGain();
+        gain.gain.value = 0.52;
+
+        source.connect(gain);
+        gain.connect(this.masterGain!);
+        source.start(0);
+
+        source.onended = () => {
+            if (this.buzzSource === source) {
+              this.buzzSource = null;
+              if (this.activeBuzzEngine === 'webaudio') {
+                this.activeBuzzEngine = 'none';
+              }
+            }
+          };
+
+          this.buzzSource = source;
+          this.activeBuzzEngine = 'webaudio';
+        return;
+      } catch (err) {
+        console.warn('Web Audio buzz failed, falling back to HTML5:', err);
+      }
     }
 
-    const source = this.ctx.createBufferSource();
-    source.buffer = buffer;
-    source.loop = true;
+    // Fallback to HTML5 looping buzz
+    if (this.activeBuzzEngine === 'html' && this.htmlBuzz && !this.htmlBuzz.paused) return;
+    this.stopWebAudioBuzz();
 
-    const gain = this.ctx.createGain();
-    gain.gain.value = 0.001;
-    gain.gain.setTargetAtTime(0.45, this.ctx.currentTime, 0.06);
-
-    source.connect(gain);
-    gain.connect(this.masterGain);
-    source.start(0);
-
-    source.onended = () => {
-      if (this.buzzSource === source) {
-        this.buzzSource = null;
-        this.buzzGain = null;
+    if (this.htmlBuzz) {
+      try {
+        this.htmlBuzz.loop = true;
+        this.htmlBuzz.volume = 0.52;
+        this.htmlBuzz.muted = false;
+        const p = this.htmlBuzz.play();
+        if (p && typeof p.then === 'function') {
+          this.activeBuzzEngine = 'html';
+          void p.catch(() => {
+            if (this.activeBuzzEngine === 'html') {
+              this.activeBuzzEngine = 'none';
+            }
+          });
+        } else {
+          this.activeBuzzEngine = 'html';
+        }
+      } catch {
+        this.activeBuzzEngine = 'none';
       }
-    };
-
-    this.buzzSource = source;
-    this.buzzGain = gain;
+    }
   }
 
   private stopBuzzInternal(): void {
+    this.stopWebAudioBuzz();
+    this.stopHtmlBuzz();
+    this.activeBuzzEngine = 'none';
+  }
+
+  private stopWebAudioBuzz(): void {
     if (!this.buzzSource) return;
     const src = this.buzzSource;
-    const gn = this.buzzGain;
     this.buzzSource = null;
-    this.buzzGain = null;
+    try {
+      src.stop();
+      src.disconnect();
+    } catch {
+      // Already stopped
+    }
+  }
 
-    if (this.ctx && gn) {
-      try {
-        gn.gain.cancelScheduledValues(this.ctx.currentTime);
-        gn.gain.setValueAtTime(gn.gain.value, this.ctx.currentTime);
-        gn.gain.linearRampToValueAtTime(0, this.ctx.currentTime + 0.035);
-        src.stop(this.ctx.currentTime + 0.045);
-      } catch {
-        try {
-          src.stop();
-        } catch {
-          // Already stopped
-        }
-      }
-    } else {
-      try {
-        src.stop();
-      } catch {
-        // Already stopped
-      }
+  private stopHtmlBuzz(): void {
+    if (!this.htmlBuzz) return;
+    try {
+      this.htmlBuzz.pause();
+      this.htmlBuzz.currentTime = 0;
+    } catch {
+      // Ignore
     }
   }
 }
