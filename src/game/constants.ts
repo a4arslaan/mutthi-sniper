@@ -5,9 +5,9 @@ export const GAME_HEIGHT = 960;
 export const PIVOT_X = GAME_WIDTH * 0.5;
 export const PIVOT_Y = GAME_HEIGHT * 0.67;
 
-// Aiming sweep range in radians (0 = right, -PI/2 = straight up, -PI = left)
-export const AIM_MIN_ANGLE = (-162 * Math.PI) / 180;
-export const AIM_MAX_ANGLE = (-18 * Math.PI) / 180;
+// Aiming arc limits in radians (0 = right, -PI/2 = straight up, -PI = left)
+export const AIM_MIN_ANGLE = (-170 * Math.PI) / 180;
+export const AIM_MAX_ANGLE = (-10 * Math.PI) / 180;
 export const AIM_CENTER_ANGLE = -Math.PI / 2;
 
 // Gameplay timing constants (seconds)
