@@ -38,6 +38,9 @@ export interface GameSnapshot {
   bestEndless: number;
   bestTimeAttack: number;
   soundEnabled: boolean;
+  gheeActive: boolean;
+  gheeRemaining: number;
+  gheeDuration: number;
 }
 
 export interface RayCircleHit {
