@@ -30,11 +30,21 @@ export class AimingController {
   private hasPointerTarget = false;
   private cooldownRemaining = 0;
   private dashPhase = 0;
+  private gheeActive = false;
 
   constructor(scene: Phaser.Scene) {
     this.graphics = scene.add.graphics();
     this.graphics.setDepth(32);
     this.graphics.setVisible(false);
+  }
+
+  public setGheeActive(active: boolean): void {
+    if (this.gheeActive !== active) {
+      this.gheeActive = active;
+      if (this.aiming) {
+        this.render();
+      }
+    }
   }
 
   public isAiming(): boolean {
@@ -175,12 +185,17 @@ export class AimingController {
     const end = rayBoundsEnd(PIVOT_X, PIVOT_Y, dx, dy, GAME_WIDTH, GAME_HEIGHT, 10);
 
     // Subtle soft origin ring so the player sees the pelvic pivot clearly
-    g.fillStyle(COLORS.aimDotGlow, 0.28);
-    g.fillCircle(PIVOT_X, PIVOT_Y, 16);
-    g.lineStyle(2.5, COLORS.aimDot, 0.9);
-    g.strokeCircle(PIVOT_X, PIVOT_Y, 8);
+    const dotColor = this.gheeActive ? 0xffb703 : COLORS.aimDot;
+    const glowColor = this.gheeActive ? 0xffe066 : COLORS.aimDotGlow;
+    const dashGlowW = this.gheeActive ? 15 : 7;
+    const dashCoreW = this.gheeActive ? 7 : 3.5;
+
+    g.fillStyle(glowColor, this.gheeActive ? 0.36 : 0.28);
+    g.fillCircle(PIVOT_X, PIVOT_Y, this.gheeActive ? 24 : 16);
+    g.lineStyle(this.gheeActive ? 3.5 : 2.5, dotColor, 0.92);
+    g.strokeCircle(PIVOT_X, PIVOT_Y, this.gheeActive ? 12 : 8);
     g.fillStyle(COLORS.beamCore, 0.95);
-    g.fillCircle(PIVOT_X, PIVOT_Y, 4);
+    g.fillCircle(PIVOT_X, PIVOT_Y, this.gheeActive ? 6 : 4);
 
     // Animated dashed aiming trajectory line
     const dashLen = 14;
@@ -198,14 +213,14 @@ export class AimingController {
       const fade = Math.max(0.32, 1 - (d / maxDist) * 0.44);
 
       // Soft warm glow behind dash
-      g.lineStyle(7, COLORS.aimDotGlow, fade * 0.36);
+      g.lineStyle(dashGlowW, glowColor, fade * (this.gheeActive ? 0.46 : 0.36));
       g.beginPath();
       g.moveTo(x1, y1);
       g.lineTo(x2, y2);
       g.strokePath();
 
       // Crisp dark-orange cartoon dash
-      g.lineStyle(3.5, COLORS.aimDot, fade * 0.96);
+      g.lineStyle(dashCoreW, dotColor, fade * 0.96);
       g.beginPath();
       g.moveTo(x1, y1);
       g.lineTo(x2, y2);
@@ -222,10 +237,10 @@ export class AimingController {
       const rx = PIVOT_X + dx * dragDist;
       const ry = PIVOT_Y + dy * dragDist;
 
-      g.lineStyle(2.5, COLORS.aimDot, 0.85);
-      g.strokeCircle(rx, ry, 11);
+      g.lineStyle(this.gheeActive ? 3.5 : 2.5, dotColor, 0.9);
+      g.strokeCircle(rx, ry, this.gheeActive ? 18 : 11);
       g.fillStyle(COLORS.beamCore, 0.9);
-      g.fillCircle(rx, ry, 3.2);
+      g.fillCircle(rx, ry, this.gheeActive ? 4.5 : 3.2);
     }
   }
 
