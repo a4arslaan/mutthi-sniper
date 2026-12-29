@@ -362,6 +362,58 @@ button:active {
   50% { transform: scale(1.08); }
 }
 
+/* NANNUMAL GHEE Power-Up Countdown Bar */
+.ghee-bar-wrap {
+  margin: 8px auto 0;
+  width: min(82%, 270px);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: none;
+  animation: popFade 0.2s ease-out;
+}
+
+.ghee-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 4px;
+}
+
+.ghee-bar-label {
+  font-family: 'Fredoka', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #a4161a;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.ghee-bar-time {
+  font-family: 'Fredoka', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.ghee-bar-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 253, 247, 0.92);
+  border: 2.5px solid var(--ink);
+  box-shadow: 0 3px 0 rgba(42, 33, 27, 0.25);
+  overflow: hidden;
+}
+
+.ghee-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff7b00 0%, #ffd700 65%, #fff3a1 100%);
+  box-shadow: inset 0 -2px 0 rgba(164, 22, 26, 0.25);
+  transition: width 0.05s linear;
+}
+
 /* Modal (Pause / Game Over) */
 .modal-backdrop {
   align-items: center;
