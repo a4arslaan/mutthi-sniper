@@ -1,10 +1,11 @@
-type SoundKey = 'buzz' | 'fire' | 'zap' | 'miss';
+type SoundKey = 'buzz' | 'fire' | 'zap' | 'miss' | 'ghee';
 
 const SOUND_PATHS: Record<SoundKey, string> = {
   buzz: `${import.meta.env.BASE_URL}assets/audio/buzz.mp3`,
   fire: `${import.meta.env.BASE_URL}assets/audio/fire.mp3`,
   zap: `${import.meta.env.BASE_URL}assets/audio/zap.mp3`,
   miss: `${import.meta.env.BASE_URL}assets/audio/miss.mp3`,
+  ghee: `${import.meta.env.BASE_URL}assets/audio/ghee.mp3`,
 };
 
 /**
@@ -171,6 +172,10 @@ export class AudioManager {
     this.playOneShot('miss', 0.95);
   }
 
+  public playGhee(): void {
+    this.playOneShot('ghee', 1.0);
+  }
+
   public stopAll(): void {
     this.shouldBuzz = false;
     this.stopBuzzInternal();
@@ -199,8 +204,8 @@ export class AudioManager {
     buzz.load();
     this.htmlBuzz = buzz;
 
-    // Small element pools allow overlapping rapid fire/zap/miss effects cleanly
-    const oneShots: SoundKey[] = ['fire', 'zap', 'miss'];
+    // Small element pools allow overlapping rapid fire/zap/miss/ghee effects cleanly
+    const oneShots: SoundKey[] = ['fire', 'zap', 'miss', 'ghee'];
     for (const key of oneShots) {
       const pool: HTMLAudioElement[] = [];
       for (let i = 0; i < 3; i++) {
@@ -336,6 +341,7 @@ export class AudioManager {
   private playHtmlOneShot(key: SoundKey, volume: number): void {
     const pool = this.htmlPools.get(key);
     if (!pool || pool.length === 0) return;
+    if (key === 'ghee' && !this.rawBytes.has('ghee')) return;
 
     // Pick an idle element, or recycle the first one
     let el = pool.find((item) => item.paused || item.ended);
