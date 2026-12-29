@@ -53,6 +53,9 @@ const attachInterval = window.setInterval(() => {
   const mainScene = getMainScene();
   if (mainScene && mainScene.sys.isActive()) {
     mainScene.setSnapshotListener((snap) => ui.render(snap));
+    mainScene.setGheeTickListener((remaining, duration, active) =>
+      ui.updateGheeBar(remaining, duration, active)
+    );
     window.clearInterval(attachInterval);
   }
 }, 25);
