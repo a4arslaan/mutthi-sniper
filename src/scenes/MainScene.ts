@@ -35,6 +35,8 @@ export class MainScene extends Phaser.Scene {
   private spawnTimer = 0.2;
   private activePointerId: number | null = null;
   private spaceHeld = false;
+  private steerLeftHeld = false;
+  private steerRightHeld = false;
   private lastReportedSecond = TIME_ATTACK_DURATION;
 
   private onSnapshot: SnapshotListener | null = null;
@@ -99,8 +101,9 @@ export class MainScene extends Phaser.Scene {
       }
     }
 
-    // Update aiming sweep
-    this.aiming.update(dt, diff.aimSweepSpeedRad);
+    // Update drag-aim line (and keyboard steering if holding Space)
+    const steerDir = (this.steerRightHeld ? 1 : 0) - (this.steerLeftHeld ? 1 : 0);
+    this.aiming.update(dt, steerDir, diff.aimSweepSpeedRad);
     this.character.setAimAngle(this.aiming.isAiming() ? this.aiming.getAngle() : null);
 
     // Update flying mosquitoes even while aiming
@@ -158,6 +161,8 @@ export class MainScene extends Phaser.Scene {
 
     this.activePointerId = null;
     this.spaceHeld = false;
+    this.steerLeftHeld = false;
+    this.steerRightHeld = false;
     this.timeRemaining = TIME_ATTACK_DURATION;
     this.lastReportedSecond = TIME_ATTACK_DURATION;
     this.screen = 'playing';
@@ -349,13 +354,29 @@ export class MainScene extends Phaser.Scene {
   private bindInputs(): void {
     const canvas = this.game.canvas;
 
+    const toGameCoords = (clientX: number, clientY: number): { x: number; y: number } => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return { x: PIVOT_X, y: PIVOT_Y - 200 };
+      }
+      return {
+        x: ((clientX - rect.left) / rect.width) * GAME_WIDTH,
+        y: ((clientY - rect.top) / rect.height) * GAME_HEIGHT,
+      };
+    };
+
+    const unlockAudioAnyGesture = () => {
+      this.audio.unlock();
+    };
+
     const handlePointerDown = (e: PointerEvent) => {
+      this.audio.unlock();
       if (this.screen !== 'playing') return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       e.preventDefault();
-      this.audio.unlock();
       if (this.activePointerId !== null || this.spaceHeld) return;
-      if (this.aiming.startAiming()) {
+      const pt = toGameCoords(e.clientX, e.clientY);
+      if (this.aiming.startAimingAt(pt.x, pt.y)) {
         this.activePointerId = e.pointerId;
         try {
           canvas.setPointerCapture(e.pointerId);
@@ -365,6 +386,18 @@ export class MainScene extends Phaser.Scene {
       }
     };
 
+    const handlePointerMove = (e: PointerEvent) => {
+      if (this.activePointerId !== e.pointerId) return;
+      if (this.screen !== 'playing') {
+        this.activePointerId = null;
+        this.aiming.cancelAiming();
+        return;
+      }
+      e.preventDefault();
+      const pt = toGameCoords(e.clientX, e.clientY);
+      this.aiming.updateAimTarget(pt.x, pt.y);
+    };
+
     const handlePointerUp = (e: PointerEvent) => {
       if (this.activePointerId !== e.pointerId) return;
       this.activePointerId = null;
@@ -372,6 +405,8 @@ export class MainScene extends Phaser.Scene {
         this.aiming.cancelAiming();
         return;
       }
+      const pt = toGameCoords(e.clientX, e.clientY);
+      this.aiming.updateAimTarget(pt.x, pt.y);
       const angle = this.aiming.releaseAndFire();
       if (angle !== null) {
         this.fireShot(angle);
@@ -386,13 +421,17 @@ export class MainScene extends Phaser.Scene {
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        this.steerLeftHeld = true;
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+        this.steerRightHeld = true;
+      } else if (e.code === 'Space') {
         if (this.screen === 'playing') {
           e.preventDefault();
           if (e.repeat) return;
           this.audio.unlock();
           if (this.spaceHeld || this.activePointerId !== null) return;
-          if (this.aiming.startAiming()) {
+          if (this.aiming.startKeyboardAiming()) {
             this.spaceHeld = true;
           }
         }
@@ -406,7 +445,11 @@ export class MainScene extends Phaser.Scene {
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && this.spaceHeld) {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        this.steerLeftHeld = false;
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+        this.steerRightHeld = false;
+      } else if (e.code === 'Space' && this.spaceHeld) {
         e.preventDefault();
         this.spaceHeld = false;
         if (this.screen !== 'playing') {
@@ -427,6 +470,8 @@ export class MainScene extends Phaser.Scene {
     };
 
     const handleBlur = () => {
+      this.steerLeftHeld = false;
+      this.steerRightHeld = false;
       if (this.screen === 'playing') {
         this.pauseGame();
       } else if (this.aiming.isAiming()) {
@@ -438,7 +483,10 @@ export class MainScene extends Phaser.Scene {
 
     const preventContext = (e: Event) => e.preventDefault();
 
+    window.addEventListener('pointerdown', unlockAudioAnyGesture, { passive: true });
+    window.addEventListener('touchstart', unlockAudioAnyGesture, { passive: true });
     canvas.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('pointermove', handlePointerMove, { passive: false });
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('pointercancel', handlePointerCancel);
     window.addEventListener('keydown', handleKeyDown, { passive: false });
@@ -448,7 +496,10 @@ export class MainScene extends Phaser.Scene {
     canvas.addEventListener('contextmenu', preventContext);
 
     this.cleanupFns.push(() => {
+      window.removeEventListener('pointerdown', unlockAudioAnyGesture);
+      window.removeEventListener('touchstart', unlockAudioAnyGesture);
       canvas.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerCancel);
       window.removeEventListener('keydown', handleKeyDown);
