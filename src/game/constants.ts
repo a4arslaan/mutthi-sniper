@@ -16,6 +16,24 @@ export const BEAM_DURATION = 0.16;
 export const TIME_ATTACK_DURATION = 60;
 export const MAX_DELTA_SECONDS = 0.05;
 
+// NANNUMAL GHEE bonus power-up constants
+export const GHEE_SPAWN_MIN = 15;
+export const GHEE_SPAWN_MAX = 30;
+export const GHEE_BOTTLE_COUNTDOWN = 3;
+export const GHEE_POWERUP_DURATION = 10;
+export const GHEE_BEAM_MULTIPLIER = 4;
+export const NORMAL_BEAM_OUTER_WIDTH = 26;
+export const NORMAL_BEAM_MID_WIDTH = 14;
+export const NORMAL_BEAM_CORE_WIDTH = 6;
+// Actual collision corridor half-width (Ghee = 4x normal!)
+export const NORMAL_BEAM_HALF_WIDTH = 7;
+export const GHEE_BEAM_HALF_WIDTH = NORMAL_BEAM_HALF_WIDTH * GHEE_BEAM_MULTIPLIER;
+export const GHEE_HITBOX_RADIUS = 38;
+export const GHEE_SPAWN_MIN_X = 76;
+export const GHEE_SPAWN_MAX_X = GAME_WIDTH - 76;
+export const GHEE_SPAWN_MIN_Y = 128;
+export const GHEE_SPAWN_MAX_Y = 408;
+
 // Mosquito spawn / flight vertical ceiling & floor (keep mosquitoes above bed body)
 export const FLY_MIN_Y = 58;
 export const FLY_MAX_Y = 505;
