@@ -124,6 +124,25 @@ export class OverlayUI {
               </button>
             </div>
           </div>
+          ${
+            snap.gheeActive
+              ? `
+            <div class="ghee-bar-wrap" aria-live="polite">
+              <div class="ghee-bar-meta">
+                <span class="ghee-bar-label">NANNUMAL GHEE</span>
+                <span class="ghee-bar-time" id="ghee-bar-time">${snap.gheeRemaining.toFixed(1)}s</span>
+              </div>
+              <div class="ghee-bar-track">
+                <div
+                  class="ghee-bar-fill"
+                  id="ghee-bar-fill"
+                  style="width: ${Math.max(0, Math.min(100, (snap.gheeRemaining / snap.gheeDuration) * 100))}%;"
+                ></div>
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
       `;
     } else if (snap.screen === 'paused') {
@@ -185,6 +204,15 @@ export class OverlayUI {
     }
 
     this.bindButtons();
+  }
+
+  public updateGheeBar(remaining: number, duration: number, active: boolean): void {
+    const fill = this.root.querySelector<HTMLElement>('#ghee-bar-fill');
+    const timeEl = this.root.querySelector<HTMLElement>('#ghee-bar-time');
+    if (!active || !fill || !timeEl) return;
+    const pct = Math.max(0, Math.min(100, (remaining / duration) * 100));
+    fill.style.width = `${pct}%`;
+    timeEl.textContent = `${Math.max(0, remaining).toFixed(1)}s`;
   }
 
   private bindButtons(): void {
