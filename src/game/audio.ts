@@ -1,4 +1,4 @@
-type SoundKey = 'buzz' | 'fire' | 'zap' | 'miss' | 'ghee';
+type SoundKey = 'buzz' | 'fire' | 'zap' | 'miss' | 'ghee' | 'mg';
 
 const SOUND_PATHS: Record<SoundKey, string> = {
   buzz: `${import.meta.env.BASE_URL}assets/audio/buzz.mp3`,
@@ -6,6 +6,7 @@ const SOUND_PATHS: Record<SoundKey, string> = {
   zap: `${import.meta.env.BASE_URL}assets/audio/zap.mp3`,
   miss: `${import.meta.env.BASE_URL}assets/audio/miss.mp3`,
   ghee: `${import.meta.env.BASE_URL}assets/audio/ghee.mp3`,
+  mg: `${import.meta.env.BASE_URL}assets/audio/mg.mp3`,
 };
 
 /**
@@ -160,8 +161,8 @@ export class AudioManager {
     }
   }
 
-  public playFire(): void {
-    this.playOneShot('fire', 1.0);
+  public playFire(volume = 1.0): void {
+    this.playOneShot('fire', volume);
   }
 
   public playZap(): void {
@@ -174,6 +175,10 @@ export class AudioManager {
 
   public playGhee(): void {
     this.playOneShot('ghee', 1.0);
+  }
+
+  public playMg(): void {
+    this.playOneShot('mg', 1.0);
   }
 
   public stopAll(): void {
@@ -204,11 +209,12 @@ export class AudioManager {
     buzz.load();
     this.htmlBuzz = buzz;
 
-    // Small element pools allow overlapping rapid fire/zap/miss/ghee effects cleanly
-    const oneShots: SoundKey[] = ['fire', 'zap', 'miss', 'ghee'];
+    // Small element pools allow overlapping rapid fire/zap/miss/ghee/mg effects cleanly
+    const oneShots: SoundKey[] = ['fire', 'zap', 'miss', 'ghee', 'mg'];
     for (const key of oneShots) {
       const pool: HTMLAudioElement[] = [];
-      for (let i = 0; i < 3; i++) {
+      const count = key === 'fire' || key === 'mg' ? 5 : 3;
+      for (let i = 0; i < count; i++) {
         const el = new Audio(SOUND_PATHS[key]);
         el.preload = 'auto';
         el.setAttribute('playsinline', '');
@@ -341,7 +347,7 @@ export class AudioManager {
   private playHtmlOneShot(key: SoundKey, volume: number): void {
     const pool = this.htmlPools.get(key);
     if (!pool || pool.length === 0) return;
-    if (key === 'ghee' && !this.rawBytes.has('ghee')) return;
+    if ((key === 'ghee' || key === 'mg') && !this.rawBytes.has(key)) return;
 
     // Pick an idle element, or recycle the first one
     let el = pool.find((item) => item.paused || item.ended);
