@@ -4,6 +4,7 @@ import { AudioManager } from '../game/audio';
 import { CharacterRig } from '../game/character';
 import { rayBoundsEnd, rayCircleIntersect } from '../game/collision';
 import {
+  AIM_CENTER_ANGLE,
   GAME_HEIGHT,
   GAME_WIDTH,
   GHEE_BEAM_HALF_WIDTH,
@@ -12,6 +13,9 @@ import {
   GHEE_SPAWN_MIN,
   MAX_DELTA_SECONDS,
   NORMAL_BEAM_HALF_WIDTH,
+  OIL_FIRE_INTERVAL,
+  OIL_POWERUP_DURATION,
+  OIL_SPREAD_RAD,
   PIVOT_X,
   PIVOT_Y,
   TIME_ATTACK_DURATION,
@@ -20,6 +24,7 @@ import { getDifficultyConfig } from '../game/difficulty';
 import { EffectsManager } from '../game/effects';
 import { GheeBottle } from '../game/ghee';
 import { Mosquito } from '../game/mosquito';
+import { OilBottle } from '../game/oil';
 import { ScoreManager } from '../game/scoring';
 import { loadPreferences, savePreferences } from '../game/storage';
 import type { GameMode, GameSnapshot, ScreenState, StoredPreferences } from '../game/types';
@@ -39,6 +44,14 @@ export class MainScene extends Phaser.Scene {
   private gheeSpawnTimer = 18;
   private gheeActive = false;
   private gheeRemaining = 0;
+
+  private oilBottle: OilBottle | null = null;
+  private oilSpawnTimer = 24;
+  private oilActive = false;
+  private oilRemaining = 0;
+  private oilFireTimer = 0;
+  private lastAimAngle = AIM_CENTER_ANGLE;
+
   private screen: ScreenState = 'menu';
   private mode: GameMode = 'endless';
   private timeRemaining = TIME_ATTACK_DURATION;
@@ -51,6 +64,7 @@ export class MainScene extends Phaser.Scene {
 
   private onSnapshot: SnapshotListener | null = null;
   private onGheeTick: ((remaining: number, duration: number, active: boolean) => void) | null = null;
+  private onOilTick: ((remaining: number, duration: number, active: boolean) => void) | null = null;
   private cleanupFns: Array<() => void> = [];
 
   constructor() {
@@ -70,6 +84,12 @@ export class MainScene extends Phaser.Scene {
     listener: (remaining: number, duration: number, active: boolean) => void
   ): void {
     this.onGheeTick = listener;
+  }
+
+  public setOilTickListener(
+    listener: (remaining: number, duration: number, active: boolean) => void
+  ): void {
+    this.onOilTick = listener;
   }
 
   public create(): void {
@@ -118,10 +138,25 @@ export class MainScene extends Phaser.Scene {
       }
     }
 
-    // Update drag-aim line (and keyboard steering if holding Space)
+    // Update drag-aim line (and keyboard steering if holding Space or during Oil machine-gun mode)
     const steerDir = (this.steerRightHeld ? 1 : 0) - (this.steerLeftHeld ? 1 : 0);
     this.aiming.update(dt, steerDir, diff.aimSweepSpeedRad);
-    this.character.setAimAngle(this.aiming.isAiming() ? this.aiming.getAngle() : null);
+    if (this.aiming.isAiming()) {
+      this.lastAimAngle = this.aiming.getAngle();
+    } else if (this.oilActive && steerDir !== 0) {
+      this.lastAimAngle = Phaser.Math.Clamp(
+        this.lastAimAngle + steerDir * diff.aimSweepSpeedRad * dt,
+        (-170 * Math.PI) / 180,
+        (-10 * Math.PI) / 180
+      );
+    }
+    this.character.setAimAngle(
+      this.aiming.isAiming()
+        ? this.aiming.getAngle()
+        : this.oilActive
+          ? this.lastAimAngle
+          : null
+    );
 
     // Update flying mosquitoes even while aiming
     for (let i = this.mosquitoes.length - 1; i >= 0; i--) {
@@ -150,8 +185,8 @@ export class MainScene extends Phaser.Scene {
     // Sync BUZZ loop strictly with active mosquito presence
     this.audio.setBuzzActive(this.mosquitoes.length > 0);
 
-    // NANNUMAL GHEE power-up duration countdown & random bottle spawner
-    this.updateGheeSystem(dt);
+    // NANNUMAL GHEE & TELI MUTH OIL bonus power-up timers & spawners
+    this.updateBonusSystems(dt);
 
     // Character & VFX
     this.character.update(dt);
@@ -174,11 +209,12 @@ export class MainScene extends Phaser.Scene {
     }
 
     this.clearMosquitoes();
-    this.clearGheeState();
+    this.clearBonusState();
     this.effects.clearAll();
     this.aiming.reset();
     this.character.reset();
     this.scoring.reset(this.mode);
+    this.lastAimAngle = AIM_CENTER_ANGLE;
 
     this.activePointerId = null;
     this.spaceHeld = false;
@@ -233,7 +269,7 @@ export class MainScene extends Phaser.Scene {
     this.effects.clearAll();
     this.character.reset();
     this.clearMosquitoes();
-    this.clearGheeState();
+    this.clearBonusState();
     this.audio.setPaused(false);
     this.audio.setBuzzActive(false);
     this.spawnMenuAmbientMosquitoes();
@@ -263,6 +299,9 @@ export class MainScene extends Phaser.Scene {
       gheeActive: this.gheeActive,
       gheeRemaining: this.gheeRemaining,
       gheeDuration: GHEE_POWERUP_DURATION,
+      oilActive: this.oilActive,
+      oilRemaining: this.oilRemaining,
+      oilDuration: OIL_POWERUP_DURATION,
     };
   }
 
@@ -271,12 +310,24 @@ export class MainScene extends Phaser.Scene {
     this.activePointerId = null;
     this.spaceHeld = false;
     this.aiming.cancelAiming();
-    this.clearGheeBottleOnly();
+    this.clearBonusBottlesOnly();
     this.audio.setBuzzActive(false);
     this.emitSnapshot();
   }
 
-  private updateGheeSystem(dt: number): void {
+  /**
+   * Unpredictable non-uniform random delay mixing short surprise spawns,
+   * medium intervals, and occasional long waits so players can't predict it.
+   */
+  private pickUnpredictableOilDelay(): number {
+    const roll = Math.random();
+    if (roll < 0.34) return Phaser.Math.FloatBetween(10, 17);
+    if (roll < 0.72) return Phaser.Math.FloatBetween(18, 31);
+    return Phaser.Math.FloatBetween(32, 46);
+  }
+
+  private updateBonusSystems(dt: number): void {
+    // Active NANNUMAL GHEE power-up
     if (this.gheeActive) {
       this.gheeRemaining = Math.max(0, this.gheeRemaining - dt);
       if (this.onGheeTick) {
@@ -292,6 +343,38 @@ export class MainScene extends Phaser.Scene {
       return;
     }
 
+    // Active TELI MUTH OIL (8s continuous machine-gun rapid fire!)
+    if (this.oilActive) {
+      this.oilRemaining = Math.max(0, this.oilRemaining - dt);
+      if (this.onOilTick) {
+        this.onOilTick(this.oilRemaining, OIL_POWERUP_DURATION, true);
+      }
+
+      // Continuous endless machine-gun shots fired automatically!
+      this.oilFireTimer -= dt;
+      if (this.oilFireTimer <= 0) {
+        this.oilFireTimer = OIL_FIRE_INTERVAL;
+        const jitter = Phaser.Math.FloatBetween(-OIL_SPREAD_RAD, OIL_SPREAD_RAD);
+        const angle = Phaser.Math.Clamp(
+          this.lastAimAngle + jitter,
+          (-170 * Math.PI) / 180,
+          (-10 * Math.PI) / 180
+        );
+        this.fireMachineGunShot(angle);
+      }
+
+      if (this.oilRemaining <= 0) {
+        this.oilActive = false;
+        this.oilRemaining = 0;
+        this.oilFireTimer = 0;
+        this.aiming.setOilActive(false);
+        this.scheduleNextOilSpawn();
+        this.emitSnapshot();
+      }
+      return;
+    }
+
+    // Update currently spawned bonus bottles
     if (this.gheeBottle) {
       const res = this.gheeBottle.update(dt);
       if (res.expired) {
@@ -301,14 +384,35 @@ export class MainScene extends Phaser.Scene {
       return;
     }
 
+    if (this.oilBottle) {
+      const res = this.oilBottle.update(dt);
+      if (res.expired) {
+        this.clearOilBottleOnly();
+        this.scheduleNextOilSpawn();
+      }
+      return;
+    }
+
+    // Countdown both independent random timers (whichever hits first spawns!)
     this.gheeSpawnTimer -= dt;
-    if (this.gheeSpawnTimer <= 0) {
+    this.oilSpawnTimer -= dt;
+
+    if (this.oilSpawnTimer <= 0) {
+      this.oilBottle = new OilBottle(this);
+      // Push ghee timer out slightly so bottles never collide right after
+      this.gheeSpawnTimer = Math.max(this.gheeSpawnTimer, 8);
+    } else if (this.gheeSpawnTimer <= 0) {
       this.gheeBottle = new GheeBottle(this);
+      this.oilSpawnTimer = Math.max(this.oilSpawnTimer, 8);
     }
   }
 
   private scheduleNextGheeSpawn(): void {
     this.gheeSpawnTimer = Phaser.Math.FloatBetween(GHEE_SPAWN_MIN, GHEE_SPAWN_MAX);
+  }
+
+  private scheduleNextOilSpawn(): void {
+    this.oilSpawnTimer = this.pickUnpredictableOilDelay();
   }
 
   private clearGheeBottleOnly(): void {
@@ -318,18 +422,109 @@ export class MainScene extends Phaser.Scene {
     }
   }
 
-  private clearGheeState(): void {
+  private clearOilBottleOnly(): void {
+    if (this.oilBottle) {
+      this.oilBottle.destroy();
+      this.oilBottle = null;
+    }
+  }
+
+  private clearBonusBottlesOnly(): void {
     this.clearGheeBottleOnly();
+    this.clearOilBottleOnly();
+  }
+
+  private clearBonusState(): void {
+    this.clearBonusBottlesOnly();
     this.gheeActive = false;
     this.gheeRemaining = 0;
+    this.oilActive = false;
+    this.oilRemaining = 0;
+    this.oilFireTimer = 0;
     this.aiming?.setGheeActive(false);
+    this.aiming?.setOilActive(false);
     this.scheduleNextGheeSpawn();
+    this.scheduleNextOilSpawn();
     if (this.onGheeTick) {
       this.onGheeTick(0, GHEE_POWERUP_DURATION, false);
+    }
+    if (this.onOilTick) {
+      this.onOilTick(0, OIL_POWERUP_DURATION, false);
+    }
+  }
+
+  private fireMachineGunShot(angle: number): void {
+    this.audio.playFire(0.45);
+    this.scoring.recordShot();
+    this.character.triggerFire();
+
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const edge = rayBoundsEnd(PIVOT_X, PIVOT_Y, dx, dy, GAME_WIDTH, GAME_HEIGHT, 24);
+
+    let closestIndex = -1;
+    let closestDist = Infinity;
+    let hitX = 0;
+    let hitY = 0;
+
+    for (let i = 0; i < this.mosquitoes.length; i++) {
+      const m = this.mosquitoes[i];
+      if (!m.alive) continue;
+      const result = rayCircleIntersect(
+        PIVOT_X,
+        PIVOT_Y,
+        dx,
+        dy,
+        m.x,
+        m.y,
+        m.hitboxRadius + NORMAL_BEAM_HALF_WIDTH + 3
+      );
+      if (result.hit && result.distance < closestDist) {
+        closestDist = result.distance;
+        closestIndex = i;
+        hitX = result.x;
+        hitY = result.y;
+      }
+    }
+
+    if (closestIndex !== -1) {
+      const target = this.mosquitoes[closestIndex];
+      target.alive = false;
+      const ex = target.x;
+      const ey = target.y;
+      target.destroy();
+      this.mosquitoes.splice(closestIndex, 1);
+
+      this.scoring.recordHit();
+      this.effects.spawnBeam(hitX, hitY, true, false, true);
+      this.effects.spawnHitExplosion(ex, ey);
+      // Exact uploaded MG.zip sound whenever a mosquito zaps during TELI MUTH OIL mode!
+      this.audio.playMg();
+      this.character.triggerHitCelebration();
+
+      this.audio.setBuzzActive(this.mosquitoes.length > 0);
+      if (this.mosquitoes.length === 0) {
+        const diff = getDifficultyConfig(this.scoring.getTotalKills());
+        this.spawnTimer = Phaser.Math.FloatBetween(
+          diff.spawnDelayMin * 0.65,
+          diff.spawnDelayMax * 0.65
+        );
+      }
+      this.emitSnapshot();
+    } else {
+      this.effects.spawnBeam(edge.x, edge.y, false, false, true);
+      // Suppress Miss audio spam during rapid machine-gun barrage
     }
   }
 
   private fireShot(angle: number): void {
+    this.lastAimAngle = angle;
+
+    // During TELI MUTH OIL machine-gun mode, continuous auto-fire handles shots
+    if (this.oilActive) {
+      return;
+    }
+
     this.audio.playFire();
     this.scoring.recordShot();
     this.character.triggerFire();
@@ -363,6 +558,32 @@ export class MainScene extends Phaser.Scene {
         this.gheeRemaining = GHEE_POWERUP_DURATION;
         this.aiming.setGheeActive(true);
         this.effects.spawnGheeActivation(bottleX, bottleY);
+        this.character.triggerHitCelebration();
+      }
+    }
+
+    // 1b. Check TELI MUTH OIL bottle hit (must NOT increase Total Kills!)
+    let hitOilBottle = false;
+    if (!hitBottle && this.oilBottle && this.oilBottle.alive) {
+      const oHit = rayCircleIntersect(
+        PIVOT_X,
+        PIVOT_Y,
+        dx,
+        dy,
+        this.oilBottle.x,
+        this.oilBottle.y,
+        this.oilBottle.hitboxRadius + beamHalfWidth
+      );
+      if (oHit.hit) {
+        hitOilBottle = true;
+        bottleX = this.oilBottle.x;
+        bottleY = this.oilBottle.y;
+        this.clearOilBottleOnly();
+        this.oilActive = true;
+        this.oilRemaining = OIL_POWERUP_DURATION;
+        this.oilFireTimer = 0.02; // Start firing almost instantaneously!
+        this.aiming.setOilActive(true);
+        this.effects.spawnOilActivation(bottleX, bottleY);
         this.character.triggerHitCelebration();
       }
     }
@@ -480,6 +701,10 @@ export class MainScene extends Phaser.Scene {
     } else if (hitBottle) {
       // Hitting bottle plays Fire (on release) + Zap (on hit), does NOT increase Total Kills!
       this.effects.spawnBeam(bottleX, bottleY, true, true);
+      this.audio.playZap();
+    } else if (hitOilBottle) {
+      // Hitting TELI MUTH OIL bottle plays Fire + Zap, does NOT increase Total Kills!
+      this.effects.spawnBeam(bottleX, bottleY, true, false, true);
       this.audio.playZap();
     } else {
       this.effects.spawnBeam(edge.x, edge.y, false, false);
@@ -690,7 +915,7 @@ export class MainScene extends Phaser.Scene {
     for (const fn of this.cleanupFns) fn();
     this.cleanupFns = [];
     this.clearMosquitoes();
-    this.clearGheeBottleOnly();
+    this.clearBonusBottlesOnly();
     this.audio.stopAll();
     this.effects?.destroy();
     this.aiming?.destroy();
