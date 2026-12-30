@@ -56,6 +56,9 @@ const attachInterval = window.setInterval(() => {
     mainScene.setGheeTickListener((remaining, duration, active) =>
       ui.updateGheeBar(remaining, duration, active)
     );
+    mainScene.setOilTickListener((remaining, duration, active) =>
+      ui.updateOilBar(remaining, duration, active)
+    );
     window.clearInterval(attachInterval);
   }
 }, 25);
