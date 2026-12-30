@@ -41,6 +41,9 @@ export interface GameSnapshot {
   gheeActive: boolean;
   gheeRemaining: number;
   gheeDuration: number;
+  oilActive: boolean;
+  oilRemaining: number;
+  oilDuration: number;
 }
 
 export interface RayCircleHit {
