@@ -18,6 +18,7 @@ interface ActiveBeam {
   age: number;
   duration: number;
   isGhee: boolean;
+  isMg: boolean;
 }
 
 interface ActiveShockwave {
@@ -78,7 +79,13 @@ export class EffectsManager {
     this.scene = scene;
   }
 
-  public spawnBeam(endX: number, endY: number, isHit: boolean, isGhee = false): void {
+  public spawnBeam(
+    endX: number,
+    endY: number,
+    isHit: boolean,
+    isGhee = false,
+    isMg = false
+  ): void {
     const graphics = this.scene.add.graphics();
     graphics.setDepth(35);
     const beam: ActiveBeam = {
@@ -86,11 +93,91 @@ export class EffectsManager {
       endX,
       endY,
       age: 0,
-      duration: isGhee ? BEAM_DURATION + 0.08 : isHit ? BEAM_DURATION + 0.03 : BEAM_DURATION,
+      duration: isMg
+        ? 0.085
+        : isGhee
+          ? BEAM_DURATION + 0.08
+          : isHit
+            ? BEAM_DURATION + 0.03
+            : BEAM_DURATION,
       isGhee,
+      isMg,
     };
     this.renderBeam(beam);
     this.beams.push(beam);
+  }
+
+  public spawnOilActivation(x: number, y: number): void {
+    // 1. Fiery double shockwaves
+    for (const cfg of [
+      { maxRadius: 155, duration: 0.54 },
+      { maxRadius: 96, duration: 0.36 },
+    ]) {
+      const ring = this.scene.add.graphics();
+      ring.setDepth(37);
+      this.shockwaves.push({
+        graphics: ring,
+        x,
+        y,
+        age: 0,
+        duration: cfg.duration,
+        maxRadius: cfg.maxRadius,
+      });
+    }
+
+    // 2. Fiery orange-red spark explosion
+    const firePalette = [0xff1e00, 0xff5a00, 0xff9e00, 0xffd700, 0xffffff, 0xd00000];
+    const count = 34;
+    for (let i = 0; i < count; i++) {
+      const g = this.scene.add.graphics();
+      g.setDepth(39);
+      const angle = (Math.PI * 2 * i) / count + Phaser.Math.FloatBetween(-0.18, 0.18);
+      const speed = Phaser.Math.FloatBetween(130, 400);
+      this.particles.push({
+        graphics: g,
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 60,
+        size: Phaser.Math.FloatBetween(6, 12),
+        color: firePalette[i % firePalette.length],
+        age: 0,
+        duration: Phaser.Math.FloatBetween(0.5, 0.88),
+        rot: Math.random() * Math.PI * 2,
+        vrot: Phaser.Math.FloatBetween(-14, 14),
+        isStar: i % 2 === 0,
+      });
+    }
+
+    // 3. Bold floating activation banner
+    const bannerY = Math.max(150, Math.min(340, y - 30));
+    const banner = this.scene.add.text(
+      GAME_WIDTH * 0.5,
+      bannerY,
+      'TELI MUTH OIL!\nMACHINE GUN!',
+      {
+        fontFamily: 'Fredoka, Outfit, sans-serif',
+        fontSize: '34px',
+        fontStyle: 'bold',
+        color: '#ff4d00',
+        stroke: '#2a211b',
+        strokeThickness: 8,
+        align: 'center',
+        lineSpacing: 2,
+      }
+    );
+    banner.setOrigin(0.5, 0.5);
+    banner.setDepth(45);
+    this.popups.push({
+      text: banner,
+      x: GAME_WIDTH * 0.5,
+      y: bannerY,
+      age: 0,
+      duration: 1.5,
+    });
+
+    this.shakeTime = 0.24;
+    this.shakeIntensity = 9;
   }
 
   public spawnGheeActivation(x: number, y: number): void {
@@ -366,8 +453,8 @@ export class EffectsManager {
     const g = b.graphics;
     g.clear();
 
-    const outerColor = b.isGhee ? 0xff8c00 : COLORS.beamOuter;
-    const midColor = b.isGhee ? 0xffd700 : COLORS.beamMid;
+    const outerColor = b.isMg ? 0xff1e00 : b.isGhee ? 0xff8c00 : COLORS.beamOuter;
+    const midColor = b.isMg ? 0xff7b00 : b.isGhee ? 0xffd700 : COLORS.beamMid;
 
     // Outer warm orange glow (4x thicker in Ghee mode!)
     g.lineStyle(NORMAL_BEAM_OUTER_WIDTH * mult * widthScale, outerColor, alpha * (b.isGhee ? 0.48 : 0.42));
