@@ -34,6 +34,13 @@ export const GHEE_SPAWN_MAX_X = GAME_WIDTH - 76;
 export const GHEE_SPAWN_MIN_Y = 128;
 export const GHEE_SPAWN_MAX_Y = 408;
 
+// TELI MUTH OIL (Machine Gun) power-up constants
+export const OIL_BOTTLE_COUNTDOWN = 3;
+export const OIL_POWERUP_DURATION = 8;
+export const OIL_FIRE_INTERVAL = 0.09; // ~11 continuous shots per second
+export const OIL_SPREAD_RAD = 0.022;
+export const OIL_HITBOX_RADIUS = 38;
+
 // Mosquito spawn / flight vertical ceiling & floor (keep mosquitoes above bed body)
 export const FLY_MIN_Y = 58;
 export const FLY_MAX_Y = 505;
