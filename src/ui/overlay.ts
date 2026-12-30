@@ -143,6 +143,25 @@ export class OverlayUI {
           `
               : ''
           }
+          ${
+            snap.oilActive
+              ? `
+            <div class="ghee-bar-wrap" aria-live="polite">
+              <div class="ghee-bar-meta">
+                <span class="ghee-bar-label oil-label">TELI MUTH OIL</span>
+                <span class="ghee-bar-time" id="oil-bar-time">${snap.oilRemaining.toFixed(1)}s</span>
+              </div>
+              <div class="ghee-bar-track">
+                <div
+                  class="ghee-bar-fill oil-fill"
+                  id="oil-bar-fill"
+                  style="width: ${Math.max(0, Math.min(100, (snap.oilRemaining / snap.oilDuration) * 100))}%;"
+                ></div>
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
       `;
     } else if (snap.screen === 'paused') {
@@ -209,6 +228,15 @@ export class OverlayUI {
   public updateGheeBar(remaining: number, duration: number, active: boolean): void {
     const fill = this.root.querySelector<HTMLElement>('#ghee-bar-fill');
     const timeEl = this.root.querySelector<HTMLElement>('#ghee-bar-time');
+    if (!active || !fill || !timeEl) return;
+    const pct = Math.max(0, Math.min(100, (remaining / duration) * 100));
+    fill.style.width = `${pct}%`;
+    timeEl.textContent = `${Math.max(0, remaining).toFixed(1)}s`;
+  }
+
+  public updateOilBar(remaining: number, duration: number, active: boolean): void {
+    const fill = this.root.querySelector<HTMLElement>('#oil-bar-fill');
+    const timeEl = this.root.querySelector<HTMLElement>('#oil-bar-time');
     if (!active || !fill || !timeEl) return;
     const pct = Math.max(0, Math.min(100, (remaining / duration) * 100));
     fill.style.width = `${pct}%`;
