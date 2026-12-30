@@ -31,6 +31,7 @@ export class AimingController {
   private cooldownRemaining = 0;
   private dashPhase = 0;
   private gheeActive = false;
+  private oilActive = false;
 
   constructor(scene: Phaser.Scene) {
     this.graphics = scene.add.graphics();
@@ -41,6 +42,15 @@ export class AimingController {
   public setGheeActive(active: boolean): void {
     if (this.gheeActive !== active) {
       this.gheeActive = active;
+      if (this.aiming) {
+        this.render();
+      }
+    }
+  }
+
+  public setOilActive(active: boolean): void {
+    if (this.oilActive !== active) {
+      this.oilActive = active;
       if (this.aiming) {
         this.render();
       }
@@ -185,8 +195,16 @@ export class AimingController {
     const end = rayBoundsEnd(PIVOT_X, PIVOT_Y, dx, dy, GAME_WIDTH, GAME_HEIGHT, 10);
 
     // Subtle soft origin ring so the player sees the pelvic pivot clearly
-    const dotColor = this.gheeActive ? 0xffb703 : COLORS.aimDot;
-    const glowColor = this.gheeActive ? 0xffe066 : COLORS.aimDotGlow;
+    const dotColor = this.oilActive
+      ? 0xff2a00
+      : this.gheeActive
+        ? 0xffb703
+        : COLORS.aimDot;
+    const glowColor = this.oilActive
+      ? 0xff9b54
+      : this.gheeActive
+        ? 0xffe066
+        : COLORS.aimDotGlow;
     const dashGlowW = this.gheeActive ? 15 : 7;
     const dashCoreW = this.gheeActive ? 7 : 3.5;
 
